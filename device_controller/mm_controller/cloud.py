@@ -8,6 +8,7 @@ import firebase
 import datetime
 # from aiosseclient import aiosseclient
 import asyncio
+import aiohttp
 from aiohttp_sse_client2 import client as sse_client
 import requests
 import urllib.request
@@ -34,6 +35,9 @@ class Cloud(object):
     ds = None
     # Realtime database https://github.com/AsifArmanRahman/firebase-rest-api/blob/main/docs/guide/database.rst
     db = None
+    
+    stop_msg_listener_event = None
+    message_auth_manager = None
 
     # reload = False
 
@@ -43,6 +47,8 @@ class Cloud(object):
         return cls.instance
 
     def __init__(self) -> None:
+        if not hasattr(self, 'stop_msg_listener_event') or self.stop_msg_listener_event is None:
+            self.stop_msg_listener_event = threading.Event()
         # Instantiates a Firebase 
         self.app = firebase.initialize_app(self.config.get_config()["firebase"])
         # Firebase Auth
@@ -163,7 +169,7 @@ class Cloud(object):
         message_reader_thread.start()
 
         def listener_manager(self, message_reader_thread):    
-            while True:
+            while not self.stop_msg_listener_event.is_set():
                 if not message_reader_thread.is_alive():
                     app_log.debug("Restarting message listener with new idtoken")
                     message_reader_thread.join()
@@ -171,9 +177,16 @@ class Cloud(object):
                     message_reader_thread.start()
                 sleep(5)
 
-        message_auth_manager = threading.Thread(target=listener_manager, args=(self, message_reader_thread,))
-        message_auth_manager.start()
+        self.message_auth_manager = threading.Thread(target=listener_manager, args=(self, message_reader_thread,))
+        self.message_auth_manager.start()
         return
+
+    def stop_listening(self):
+        if self.message_auth_manager and self.message_auth_manager.is_alive():
+            app_log.info("Stopping message listener...")
+            self.stop_msg_listener_event.set()
+            self.message_auth_manager.join()
+            app_log.info("Message listener stopped.")
     
     # async def message_reader(self):
     #     # more details about SSE https://html.spec.whatwg.org/multipage/server-sent-events.html
@@ -185,12 +198,13 @@ class Cloud(object):
     #             self.message_capture(event.data)
     async def message_reader(self):
         try:
-           async with sse_client.EventSource(self.listen_for_messages_url()) as event_source:
-                async for event in event_source:
-                    app_log.debug("Received SSE %s with data %s" % (event.type, event.data))
-                    # only process put and patch events
-                    if event.type in ["put", "patch"]:
-                        self.message_capture(event.data)
+            async with aiohttp.ClientSession() as session:
+                async with sse_client.EventSource(self.listen_for_messages_url(), session=session) as event_source:
+                        async for event in event_source:
+                            app_log.debug("Received SSE %s with data %s" % (event.type, event.data))
+                            # only process put and patch events
+                            if event.type in ["put", "patch"]:
+                                self.message_capture(event.data)
         except ConnectionError:
             app_log.error("ConnectionError: %s" % traceback.format_exc())
         except TimeoutError:

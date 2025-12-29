@@ -54,8 +54,12 @@ class device:
         devicerecord = self.device_cloud.device_get()
 
         # if a JSON was passed directly, change it to a dict
-        if type(devicerecord) is not dict:
+        if devicerecord and type(devicerecord) is not dict:
             devicerecord = json.loads(devicerecord)
+
+        if not devicerecord:
+             app_log.error("Failed to load device definition: No data returned.")
+             return
 
         self.devicedefinition = devicerecord["config"]
     
@@ -98,9 +102,14 @@ class device:
             self.zones[0].execute_spray(skip_override=True, spray_event="USER", water_only=True)
             self.send_status_update()
         if message["message"]["event"] == "REFRESHCONFIG":
-            self.load_devicedefinition_from_cloud(reload=True)
-            self.schedule_sprays()
-            self.send_status_update()
+            try:
+                self.load_devicedefinition_from_cloud(reload=True)
+                self.schedule_sprays()
+                self.send_status_update()
+            except Exception as e:
+                app_log.error("Error processing REFRESHCONFIG: %s", e)
+                # Return True to archive the "poison" message so we don't loop
+                return True
         if message["message"]["event"] == "STATUS":
             self.send_status_update()
         if message["message"]["event"] == "SKIPNEXT":
@@ -233,18 +242,23 @@ class device:
         self.schedule_status_updates()
 
     def get_next_spraytime(self):
-        return self.get_next_spray().astimezone(datetime.timezone.utc)
+        next_spray = self.get_next_spray()
+        if next_spray:
+            return next_spray.astimezone(datetime.timezone.utc)
+        return None
 
     def get_next_spray(self):
-        if not isinstance(schedule.next_run('fixedtime'), datetime.datetime) and isinstance(schedule.next_run('relativetime'), datetime.datetime):
-            nextspray = schedule.next_run('fixedtime')
-        elif not isinstance(schedule.next_run('relativetime'), datetime.datetime) and isinstance(schedule.next_run('fixedtime'), datetime.datetime):
-            nextspray = schedule.next_run('fixedtime')
-        elif schedule.next_run('fixedtime') > schedule.next_run('relativetime'):
-            nextspray = schedule.next_run('relativetime')
+        fixed_next = schedule.next_run('fixedtime')
+        relative_next = schedule.next_run('relativetime')
+
+        if fixed_next and relative_next:
+            return min(fixed_next, relative_next)
+        elif fixed_next:
+            return fixed_next
+        elif relative_next:
+            return relative_next
         else:
-            nextspray = schedule.next_run('fixedtime')
-        return nextspray
+            return None
     
     def cancel_next_spray(self):
         nextspray = self.get_next_spray()
